@@ -122,9 +122,7 @@ button svg{display:block;flex:0 0 auto}
 
 /* barre du haut */
 .top{max-width:1180px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:14px 0 16px}
-.top h1{white-space:nowrap;font:700 17px/1 var(--ui);letter-spacing:.06em;text-transform:uppercase;margin:0;display:flex;align-items:center;gap:10px}
-.top h1 i{width:8px;height:8px;border-radius:2px;background:var(--accent);display:block}
-.top .proj{margin-left:auto;display:flex;gap:2px;align-items:center}
+.top .proj{margin-left:-8px;display:flex;gap:2px;align-items:center}
 .top .status{flex-basis:100%;font-size:13px}
 .app{max-width:1180px;gap:28px}
 
@@ -243,7 +241,6 @@ details.fold>.reset,.reset{margin:10px 0 0;padding:4px 0;background:none;color:v
 }
 
 /* ouvert dans AC Visuels (cadre sous la barre « ‹ AC Visuels ») : le nom y est déjà, on ne le répète pas */
-.in-app .top h1{display:none}
 .in-app .top:not(:has(.proj)){display:none}
 .in-app body{padding-top:12px}
 
@@ -272,7 +269,10 @@ details.fold>.reset,.reset{margin:10px 0 0;padding:4px 0;background:none;color:v
     <span class="mini-tools"><button type="button" id="miniUndo" title="Annuler" aria-label="Annuler"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 3 2.5 6l3 3"/><path d="M2.5 6H10a3.5 3.5 0 0 1 0 7H7"/></svg></button><button type="button" id="miniRedo" title="Rétablir" aria-label="Rétablir"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m10.5 3 3 3-3 3"/><path d="M13.5 6H6a3.5 3.5 0 0 0 0 7h3"/></svg></button><button type="button" id="miniBold" hidden><b>Gras</b></button></span><button type="button" class="up" id="miniUp" aria-label="Revenir au grand aperçu">↑ Agrandir</button></div>
 </div>
 <header class="top">
-  <h1><i></i>Vignette reels</h1>
+  <div class="proj">
+    <button type="button" class="ghost" id="newProj" title="Repartir du modèle de départ (Ctrl+Z pour revenir)">Nouveau</button>
+  </div>
+  <div class="status" id="status3" role="status" aria-live="polite"></div>
 </header>
 
 <main class="app">
@@ -561,9 +561,90 @@ function readRuns(){
   while (runs.length && runs[runs.length-1].t === '\n') runs.pop();
   return runs;
 }
+/* ---------- Texte dessiné à ×4 puis réduit (même principe que News Décès) ----------
+   Mesuré sur des exports réels : sur Mac les lettres sortent plus grasses (+0,4 à +0,7 px par
+   trait) et Safari cale chaque lettre sur le pixel entier (décalages jusqu'à 1,5 px). En dessinant
+   le texte 4 fois plus grand (polices ×4, mesures ÷4) puis en le réduisant par moyenne de blocs
+   4×4 (calcul en JavaScript, identique partout), ces écarts sont divisés par 4. Seul le bloc texte
+   est agrandi, jamais toute l'image, et il n'est recalculé que si son contenu ou les polices
+   changent (pas au recadrage).
+   ssLayer(case, clé, x0, y0, x1, y1, peindre) : peindre(T) dessine en coordonnées de l'image avec
+   T.font(police CSS), T.color(couleur), T.fill(texte, x, y), T.stroke(…), T.measure(texte), T.at(x, y), T.ctx (faux contexte 2D) ; T.g = contexte ×4
+   (textAlign, globalAlpha… s'y règlent directement). Renvoie { cv, x, y } à poser avec ssDraw. */
+var SS = 4, ssGen = 0, ssCache = {};
+var ssBig = document.createElement('canvas'), ssBx = ssBig.getContext('2d', { willReadFrequently: true });
+var ssMc = document.createElement('canvas').getContext('2d');
+if (document.fonts){
+  /* une police qui finit de charger change le rendu sans changer le texte : on invalide les blocs */
+  document.fonts.addEventListener && document.fonts.addEventListener('loadingdone', function(){ ssGen++; });
+  document.fonts.ready && document.fonts.ready.then(function(){ ssGen++; });
+}
+/* police CSS avec sa taille en px multipliée par SS */
+function ssFont(f){ return f.replace(/(\d+(?:\.\d+)?)px/, function(m, n){ return (n*SS) + 'px'; }); }
+/* largeur mesurée à ×4 puis ramenée à l'échelle 1 (Safari arrondit les avances au pixel) */
+function ssMeasure(font, t){ ssMc.font = ssFont(font); return ssMc.measureText(t).width/SS; }
+function ssLayer(slot, key, x0, y0, x1, y1, paint){
+  x0 = Math.floor(x0); y0 = Math.floor(y0); x1 = Math.ceil(x1); y1 = Math.ceil(y1);
+  key = ssGen + '|' + x0 + ',' + y0 + ',' + x1 + ',' + y1 + '|' + key;
+  var c = ssCache[slot] || (ssCache[slot] = { cv: document.createElement('canvas'), key: null });
+  if (c.key === key) return c;
+  var w = Math.max(1, x1 - x0), h = Math.max(1, y1 - y0), bw = w*SS, bh = h*SS;
+  ssBig.width = bw; ssBig.height = bh;   /* remet aussi le contexte à zéro */
+  var g = ssBx;
+  g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  try { g.fontKerning = 'normal'; } catch(e){}
+  var T = {
+    g: g,
+    font: function(f){ g.font = ssFont(f); },
+    color: function(col){ g.fillStyle = col; },
+    fill: function(t, x, y){ g.fillText(t, (x - x0)*SS, (y - y0)*SS); },
+    stroke: function(t, x, y){ g.strokeText(t, (x - x0)*SS, (y - y0)*SS); },
+    measure: function(t){ return g.measureText(t).width/SS; },
+    at: function(x, y){ return [(x - x0)*SS, (y - y0)*SS]; }   /* point de l'image → canvas ×4 */
+  };
+  /* T.ctx imite un contexte 2D en coordonnées de l'image : les fonctions de dessin existantes
+     (fillText, measureText, font, letterSpacing, lineWidth…) s'y appliquent sans changement */
+  T.ctx = {
+    set font(f){ T.font(f); }, set fillStyle(c){ g.fillStyle = c; }, set strokeStyle(c){ g.strokeStyle = c; },
+    set globalAlpha(a){ g.globalAlpha = a; }, set globalCompositeOperation(o){ g.globalCompositeOperation = o; },
+    set textAlign(a){ g.textAlign = a; }, set textBaseline(b){ g.textBaseline = b; },
+    set lineWidth(w){ g.lineWidth = w*SS; }, set lineJoin(j){ g.lineJoin = j; },
+    set letterSpacing(v){ try { g.letterSpacing = (parseFloat(v)*SS) + 'px'; } catch(e){} },
+    set wordSpacing(v){ try { g.wordSpacing = (parseFloat(v)*SS) + 'px'; } catch(e){} },
+    fillText: T.fill, strokeText: T.stroke,
+    measureText: function(t){ return { width: T.measure(t) }; },
+    save: function(){ g.save(); }, restore: function(){ g.restore(); },
+    ssT: T   /* pour un dessin qui a besoin du vrai contexte ×4 (lettres étirées…) */
+  };
+  paint(T);
+  /* réduction ÷4 : moyenne des 16 pixels de chaque bloc, couleurs pondérées par leur opacité */
+  var src = g.getImageData(0, 0, bw, bh).data;
+  c.cv.width = w; c.cv.height = h;
+  var cx = c.cv.getContext('2d'), out = cx.createImageData(w, h), o = out.data, n = SS*SS, row = bw*4;
+  for (var y=0;y<h;y++){
+    for (var x=0;x<w;x++){
+      var a = 0, r = 0, gr = 0, bl = 0;
+      for (var dy=0;dy<SS;dy++){
+        var p = (y*SS + dy)*row + x*SS*4;
+        for (var dx=0;dx<SS;dx++, p+=4){
+          var al = src[p+3];
+          if (al){ a += al; r += src[p]*al; gr += src[p+1]*al; bl += src[p+2]*al; }
+        }
+      }
+      if (a){ var q = (y*w + x)*4; o[q] = r/a; o[q+1] = gr/a; o[q+2] = bl/a; o[q+3] = a/n; }   /* tableau « clamped » : arrondi au plus proche */
+    }
+  }
+  cx.putImageData(out, 0, 0);
+  ssBig.width = ssBig.height = 1;   /* libère la mémoire du grand canvas */
+  c.key = key; c.x = x0; c.y = y0;
+  return c;
+}
+/* pose le bloc : décalage entier, sans mise à l'échelle, pixels recopiés tels quels */
+function ssDraw(g, L){ g.drawImage(L.cv, L.x, L.y); }
+
 function fontFor(b){ return (b ? '800 ' : '500 ') + CFG.body.size + 'px ' + CFG.body.stack; }
 var mctx = mk(4,4).getContext('2d');
-function width(t, b){ mctx.font = fontFor(b); return mctx.measureText(t).width; }
+function width(t, b){ return ssMeasure(fontFor(b), t); }   /* mesure à ×4 (voir ssLayer) */
 
 /* découpe en lignes : chaque ligne = liste de morceaux { t, b } */
 function layout(runs){
@@ -631,7 +712,21 @@ var currentLayout = null;
 function buildText(){
   currentLayout = layout(readRuns());
   var x = txt.layer.getContext('2d'); x.clearRect(0,0,W,H);
-  drawTextInto(x, currentLayout, false);
+  /* rubrique + texte : dessinés à ×4 puis réduits (voir ssLayer) ; l'ombre, très floue, reste à ¼ */
+  var L = currentLayout, Tt = CFG.title, Bd = CFG.body, title = ($('title').value || '').trim().toUpperCase();
+  var y1 = Bd.firstBaseline + Math.max(0, L.lines.length - 1)*Bd.pitch + 35;
+  ssDraw(x, ssLayer('texte', JSON.stringify(L.lines) + '|' + title, 40, Tt.baseline - 70, 1040, y1, function(T){
+    if (title){ T.font(Tt.style + ' ' + Tt.weight + ' ' + Tt.size + 'px ' + Tt.stack); T.color(Tt.color); T.fill(title, Tt.x, Tt.baseline); }
+    T.color(CFG.yellow);
+    L.lines.forEach(function(line, k){
+      var px = Bd.x, py = Bd.firstBaseline + k*Bd.pitch;
+      line.forEach(function(p){
+        T.font(fontFor(p.b));
+        if (p.t !== ' ') T.fill(p.t, px, py);
+        px += width(p.t, p.b);
+      });
+    });
+  }));
   txt.shadow = buildShadow(currentLayout);
   schedule();
 }
@@ -992,6 +1087,137 @@ document.addEventListener('keydown', function(e){
   if (e.shiftKey) redo(); else undo();
 }, true);
 lastSt = stOf();
+
+/* ---------- Mémoire du dernier visuel + bouton « Nouveau » (comme les carrousels) ----------
+   Le dernier état (textes, photo(s), recadrage, nom du fichier) est gardé dans ce navigateur
+   (IndexedDB, sur ce PC) et repris à l'ouverture de la page. Les photos sont gardées telles
+   qu'elles ont été chargées (fichier d'origine) ; celles qui viennent d'un lien ou d'une
+   conversion sont gardées en JPG 92 %. « Nouveau » remet le modèle de départ (Ctrl+Z pour revenir).
+   S'appuie sur l'état de l'annulation (stOf / applySt / sameSt) : rien d'autre à tenir à jour. */
+var MEMO_APP = 'AC_VIGNETTE_REELS';
+var memoNameIds = ['fname','fsuf'].filter(function(id){ return !!$(id); });
+function memoNames(){ var o = {}; memoNameIds.forEach(function(id){ o[id] = $(id).value; }); return o; }
+function memoSetNames(o){
+  memoNameIds.forEach(function(id){
+    var el = $(id); if (!o || typeof o[id] !== 'string' || el.value === o[id]) return;
+    el.value = o[id]; el.dispatchEvent(new Event('input', { bubbles:true }));   /* met à jour l'aperçu du nom */
+  });
+}
+var memoStart = stOf(), memoNames0 = memoNames();
+/* signature de la forme de l'état : une mémoire d'une ancienne version de la page n'est pas reprise */
+var MEMO_SIG = Object.keys(memoStart).join(',') + '|' + Object.keys(memoStart.t).join(',');
+function memoIsPic(v){ return v instanceof HTMLImageElement || v instanceof HTMLCanvasElement || (typeof ImageBitmap !== 'undefined' && v instanceof ImageBitmap); }
+var memoBlobs = new WeakMap();
+function memoPicBlob(im){
+  if (memoBlobs.has(im)) return memoBlobs.get(im);
+  var src = im.currentSrc || im.src || '';
+  var p = (/^(blob|data):/.test(src) ? fetch(src).then(function(r){ return r.blob(); }) : Promise.reject(new Error('src')))
+    .catch(function(){
+      return new Promise(function(res, rej){
+        var iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height, k = Math.min(1, 4096 / Math.max(iw, ih));
+        var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(iw*k)); c.height = Math.max(1, Math.round(ih*k));
+        var g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+        g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, c.width, c.height);
+        try { c.toBlob(function(b){ b ? res(b) : rej(new Error('blob')); }, 'image/jpeg', 0.92); } catch(e){ rej(e); }
+      });
+    });
+  memoBlobs.set(im, p); return p;
+}
+function memoPack(st){
+  var jobs = [];
+  function walk(v){
+    if (memoIsPic(v)){ var o = { pic:null }; jobs.push(memoPicBlob(v).then(function(b){ o.pic = b; }, function(){})); return o; }
+    if (!v || typeof v !== 'object') return v;
+    var r = Array.isArray(v) ? [] : {};
+    for (var k in v) r[k] = walk(v[k]);
+    return r;
+  }
+  var out = walk(st);
+  return Promise.all(jobs).then(function(){ return out; });
+}
+function memoUnpack(st){
+  var jobs = [];
+  function walk(v){
+    if (!v || typeof v !== 'object') return v;
+    if ('pic' in v && Object.keys(v).length === 1){
+      var box = { im:null };
+      if (v.pic) jobs.push(new Promise(function(res){
+        var im = new Image();
+        im.onload = function(){ memoBlobs.set(im, Promise.resolve(v.pic)); box.im = im; res(); };
+        im.onerror = function(){ res(); };
+        im.src = URL.createObjectURL(v.pic);
+      }));
+      return box;
+    }
+    var r = Array.isArray(v) ? [] : {};
+    for (var k in v) r[k] = walk(v[k]);
+    return r;
+  }
+  function fix(v){   /* remplace les boîtes { im } par les images chargées */
+    if (!v || typeof v !== 'object') return v;
+    if ('im' in v && Object.keys(v).length === 1) return v.im;
+    for (var k in v) v[k] = fix(v[k]);
+    return v;
+  }
+  var out = walk(st);
+  return Promise.all(jobs).then(function(){ return fix(out); });
+}
+function memoDb(){
+  return new Promise(function(res, rej){
+    try {
+      var r = indexedDB.open(MEMO_APP, 1);
+      r.onupgradeneeded = function(){ r.result.createObjectStore('s'); };
+      r.onsuccess = function(){ res(r.result); }; r.onerror = function(){ rej(r.error); };
+    } catch(e){ rej(e); }
+  });
+}
+function memoDo(mode, fn){
+  return memoDb().then(function(d){ return new Promise(function(res, rej){
+    var t = d.transaction('s', mode), q = fn(t.objectStore('s'));
+    t.oncomplete = function(){ res(q && q.result); }; t.onerror = function(){ rej(t.error); };
+  }); });
+}
+/* sauvegarde automatique, 1 s après la dernière modification, seulement si quelque chose a changé */
+var memoRestoring = true, memoT = null, memoLast = null;
+function memoSame(a, b){
+  if (!a || !b || !sameSt(a.st, b.st)) return false;
+  for (var k in a.names) if (a.names[k] !== b.names[k]) return false;
+  return true;
+}
+function memoQueue(){
+  if (memoRestoring) return;
+  clearTimeout(memoT);
+  memoT = setTimeout(function(){
+    var now = { st:stOf(), names:memoNames() };
+    if (memoSame(now, memoLast)) return;
+    memoLast = now;
+    memoPack(now.st).then(function(p){
+      return memoDo('readwrite', function(s){ return s.put({ app:MEMO_APP, sig:MEMO_SIG, st:p, names:now.names }, 'last'); });
+    }).catch(function(){});
+  }, 1000);
+}
+var scheduleSansMemo = schedule;
+schedule = function(p){ scheduleSansMemo(p); memoQueue(); };
+memoNameIds.forEach(function(id){ $(id).addEventListener('input', memoQueue); });
+var memoSayT = null;
+function memoSay(msg){ say(msg, 'ok', 'status3'); clearTimeout(memoSayT); memoSayT = setTimeout(function(){ say('', '', 'status3'); }, 6000); }
+/* « Nouveau » : remet le modèle de départ (textes, sans photo) ; Ctrl+Z pour revenir en arrière */
+$('newProj').addEventListener('click', function(){
+  blurField(); check(); editKey = null;
+  undoS.push(stOf()); if (undoS.length > HMAX) undoS.shift(); redoS.length = 0;
+  applySt(memoStart); memoSetNames(memoNames0);
+  memoSay('Nouveau visuel. Ctrl+Z pour revenir en arrière.');
+});
+/* reprend le travail laissé dans ce navigateur */
+memoDo('readonly', function(s){ return s.get('last'); }).then(function(d){
+  if (!d || d.app !== MEMO_APP || d.sig !== MEMO_SIG || !d.st) return;
+  return memoUnpack(d.st).then(function(st){
+    applySt(st); memoSetNames(d.names);
+    undoS.length = 0; redoS.length = 0; lastSt = stOf(); editKey = null;
+    memoLast = { st:stOf(), names:memoNames() };
+    memoSay('Travail précédent retrouvé. « Nouveau » pour repartir du modèle.');
+  });
+}).catch(function(){}).then(function(){ memoRestoring = false; });
 })();
 </script>
 <script>
